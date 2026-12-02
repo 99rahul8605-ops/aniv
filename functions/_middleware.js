@@ -1,27 +1,126 @@
+
 const encoder = new TextEncoder();
-async function hmac(secret, value) {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(value));
-  return btoa(String.fromCharCode(...new Uint8Array(sig)));
+
+async function sign(secret, value) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(value)
+  );
+
+  return btoa(
+    String.fromCharCode(...new Uint8Array(signature))
+  );
 }
-export async function onRequest({request, env, next}) {
+
+async function verify(secret, value, signature) {
+  if (!signature) return false;
+
+  const expected = await sign(secret, value);
+
+  if (signature.length !== expected.length) return false;
+
+  let difference = 0;
+
+  for (let i = 0; i < signature.length; i++) {
+    difference |= signature.charCodeAt(i) ^ expected.charCodeAt(i);
+  }
+
+  return difference === 0;
+}
+
+export async function onRequest({ request, env, next }) {
   const url = new URL(request.url);
+
+  // Handle password submission
   if (url.pathname === "/__unlock" && request.method === "POST") {
-    let body; try { body = await request.json(); } catch { return new Response("Bad request",{status:400}); }
-    if (!env.ANNIVERSARY_PASSWORD || !env.COOKIE_SECRET) return new Response("Site not configured",{status:503});
-    if (body.password !== env.ANNIVERSARY_PASSWORD) return new Response("Unauthorized",{status:401});
-    const expires = Math.floor(Date.now()/1000) + 60*60*24*30;
-    const value = `${expires}`;
-    const sig = await hmac(env.COOKIE_SECRET,value);
-    return new Response("OK",{headers:{"Set-Cookie":`universe_access=${value}.${sig}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`,"Cache-Control":"no-store"}});
+    if (!env.ANNIVERSARY_PASSWORD || !env.COOKIE_SECRET) {
+      return new Response("Site not configured", { status: 503 });
+    }
+
+    let body;
+
+    try {
+      body = await request.json();
+    } catch {
+      return new Response("Bad request", { status: 400 });
+    }
+
+    if (body?.password !== env.ANNIVERSARY_PASSWORD) {
+      return new Response("Unauthorized", {
+        status: 401,
+        headers: { "Cache-Control": "no-store" }
+      });
+    }
+
+    const expires = String(
+      Math.floor(Date.now() / 1000) + 2592000
+    );
+
+    const signature = await sign(env.COOKIE_SECRET, expires);
+
+    return new Response("OK", {
+      status: 200,
+      headers: {
+        "Set-Cookie": `universe_access=${expires}.${signature}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`,
+        "Cache-Control": "no-store"
+      }
+    });
   }
-  if (url.pathname.startsWith("/assets/") || url.pathname === "/styles.css" || url.pathname === "/script.js" || url.pathname === "/_routes.json") return next();
-  const cookie = request.headers.get("Cookie") || "";
-  const match = cookie.match(/(?:^|; )universe_access=([^;]+)/);
-  if (match && env.COOKIE_SECRET) {
-    const [expires,sig] = match[1].split(".");
-    if (expires && Number(expires) > Date.now()/1000 && sig === await hmac(env.COOKIE_SECRET,expires)) return next();
+
+  // Check authentication cookie
+  const cookies = request.headers.get("Cookie") || "";
+
+  const cookie = cookies
+    .split(";")
+    .map(item => item.trim())
+    .find(item => item.startsWith("universe_access="));
+
+  let authenticated = false;
+
+  if (cookie && env.COOKIE_SECRET) {
+    const token = cookie.substring("universe_access=".length);
+    const [expires, signature] = token.split(".");
+
+    if (
+      expires &&
+      /^\d+$/.test(expires) &&
+      Number(expires) > Math.floor(Date.now() / 1000) &&
+      await verify(env.COOKIE_SECRET, expires, signature)
+    ) {
+      authenticated = true;
+    }
   }
-  if (url.pathname === "/") return new Response(await (await env.ASSETS.fetch(new Request(new URL("/index.html",request.url)))).text(),{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
-  return new Response("Please open the anniversary website and enter the password.",{status:401});
+
+  // Send authenticated visitors to the actual website
+  if (url.pathname === "/" && authenticated) {
+    return Response.redirect(
+      new URL("/home.html", request.url),
+      302
+    );
+  }
+
+  // Unauthenticated visitors can access only the login page
+  if (url.pathname === "/" && !authenticated) {
+    return next();
+  }
+
+  // Allow all other files only after authentication
+  if (authenticated) {
+    return next();
+  }
+
+  return new Response("Authentication required", {
+    status: 401,
+    headers: { "Cache-Control": "no-store" }
+  });
 }
+
