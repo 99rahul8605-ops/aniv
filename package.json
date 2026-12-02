@@ -1,0 +1,24 @@
+{
+  "name": "aniv",
+  "version": "1.0.0",
+  "description": "A mobile-first anniversary website personalised around the story beginning with a cat picture.",
+  "main": "script.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/99rahul8605-ops/aniv.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/99rahul8605-ops/aniv/issues"
+  },
+  "homepage": "https://github.com/99rahul8605-ops/aniv#readme",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0"
+  }
+}
